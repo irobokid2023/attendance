@@ -76,48 +76,22 @@ const UsageAnalytics = () => {
     const buckets = buildDayBuckets(days);
     const since = buckets[0] + 'T00:00:00.000Z';
 
-    // Fetch ALL dates in window using pagination so totals are exact (not capped).
-    const PAGE = 1000;
-    const sourceResults = await Promise.all(
-      SOURCES.map(async (s) => {
-        const dates: string[] = [];
-        let from = 0;
-        // Loop until we've drained the table for this window.
-        // Safety cap at 200k rows to avoid runaway requests.
-        while (from < 200000) {
-          const { data, error } = await supabase
-            .from(s.table as any)
-            .select(s.dateColumn)
-            .gte(s.dateColumn, since)
-            .order(s.dateColumn, { ascending: false })
-            .range(from, from + PAGE - 1);
-          if (error || !data || data.length === 0) break;
-          dates.push(
-            ...data.map((r: any) => (r[s.dateColumn] as string)?.slice(0, 10)).filter(Boolean)
-          );
-          if (data.length < PAGE) break;
-          from += PAGE;
-        }
-        // Cross-check totals against an exact head-count for accuracy.
-        const { count } = await supabase
-          .from(s.table as any)
-          .select('*', { count: 'exact', head: true })
-          .gte(s.dateColumn, since);
-        return { key: s.key, dates, total: count ?? dates.length };
-      })
-    );
+    // Daily counts are aggregated inside the database (one small request instead of paging every row).
+    const { data: agg } = await (supabase as any).rpc('usage_daily_counts', { _since: since });
+    const rows = (agg ?? []) as { source: string; day: string; cnt: number }[];
 
     const dayMap: Record<string, Record<string, number>> = {};
     buckets.forEach((d) => {
       dayMap[d] = { day: 0 as any };
     });
     const totalsAcc: Record<string, number> = {};
-    sourceResults.forEach(({ key, dates, total }) => {
-      totalsAcc[key] = total;
-      dates.forEach((d) => {
-        if (!dayMap[d]) return;
-        dayMap[d][key] = (dayMap[d][key] || 0) + 1;
-      });
+    SOURCES.forEach((s) => { totalsAcc[s.key] = 0; });
+    rows.forEach(({ source, day, cnt }) => {
+      const n = Number(cnt) || 0;
+      totalsAcc[source] = (totalsAcc[source] || 0) + n;
+      const d = String(day).slice(0, 10);
+      if (!dayMap[d]) return;
+      dayMap[d][source] = (dayMap[d][source] || 0) + n;
     });
     const built = buckets.map((d) => {
       const row: Record<string, any> = { day: formatDay(d), date: d };
