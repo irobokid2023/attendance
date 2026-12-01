@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { dashboardRate, fetchDashboard, REPORT_STALE_MS } from '@/lib/reporting';
+import { useReportingRefresh } from '@/hooks/useReportingRefresh';
 import { supabase } from '@/integrations/supabase/client';
-import { fetchAllPaginated } from '@/lib/fetchAllAttendance';
-import { isAttended } from '@/lib/attendanceUtils';
 import { useAuth } from '@/hooks/useAuth';
 import DashboardLayout from '@/components/DashboardLayout';
 import OnboardingTour from '@/components/OnboardingTour';
@@ -18,63 +19,44 @@ import { Button } from '@/components/ui/button';
 
 
 const Dashboard = () => {
-  const { role } = useAuth();
+  const { role, user } = useAuth();
   const isAdmin = role === 'admin';
-  const [stats, setStats] = useState({ schools: 0, classes: 0, students: 0, todayPresent: 0, todayAbsent: 0 });
-  const [upcomingHolidays, setUpcomingHolidays] = useState<any[]>([]);
-
-
+  const [today, setToday] = useState(() => new Date().toISOString().split('T')[0]);
+  // Update the cache date at midnight and immediately on foregrounding.
   useEffect(() => {
-    const fetchAll = async () => {
-      const today = new Date().toISOString().split('T')[0];
-      const [schoolsRes, classesRes, studentsRes, att] = await Promise.all([
-        supabase.from('schools').select('id, name', { count: 'exact' }),
-        supabase.from('classes').select('id, name, school_id, grade, div', { count: 'exact' }),
-        supabase.from('students').select('id, class_id', { count: 'exact' }),
-        fetchAllPaginated<{ status: string; date: string; class_id: string; student_id: string }>(
-          () => supabase.from('attendance').select('status, date, class_id, student_id'),
-        ),
-      ]);
-
-      const schools = schoolsRes.data ?? [];
-      const classes = classesRes.data ?? [];
-
-      const todayAtt = att.filter(a => a.date === today);
-      setStats({
-        schools: schoolsRes.count ?? 0,
-        classes: classesRes.count ?? 0,
-        students: studentsRes.count ?? 0,
-        todayPresent: todayAtt.filter(a => isAttended(a.status)).length,
-        todayAbsent: todayAtt.filter(a => a.status === 'absent').length,
-      });
-
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      clearTimeout(timer);
+      const now = new Date();
+      setToday(now.toISOString().split('T')[0]);
+      timer = setTimeout(update, Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime() + 50);
     };
-
-
-    const fetchHolidays = async () => {
-      const todayDate = new Date();
-      const today = todayDate.toISOString().split('T')[0];
-      const in30 = new Date(todayDate.getTime() + 30 * 24 * 60 * 60 * 1000)
-        .toISOString().split('T')[0];
+    update();
+    window.addEventListener('focus', update);
+    return () => { clearTimeout(timer); window.removeEventListener('focus', update); };
+  }, []);
+  const summary = useQuery({ queryKey: ['reporting', user?.id, 'dashboard', 'summary', today], queryFn: ({ signal }) => fetchDashboard(today, signal), enabled: Boolean(user), staleTime: REPORT_STALE_MS, retry: false });
+  const stats = summary.data;
+  const holidays = useQuery({
+    queryKey: ['reporting', user?.id, 'dashboard', 'holidays', today], enabled: Boolean(user), staleTime: REPORT_STALE_MS, retry: false,
+    queryFn: async ({ signal }) => {
+      const in30 = new Date(new Date(`${today}T00:00:00Z`).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
       // Include holidays whose range overlaps today..today+30, not only those starting in-range.
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('holidays')
         .select('*, schools(name)')
         .lte('date', in30)
         .or(`end_date.gte.${today},and(end_date.is.null,date.gte.${today})`)
-        .order('date');
-      setUpcomingHolidays(data ?? []);
-    };
-
-    fetchAll();
-    fetchHolidays();
-  }, []);
-
-  const attendanceRate = stats.todayPresent + stats.todayAbsent > 0
-    ? Math.round((stats.todayPresent / (stats.todayPresent + stats.todayAbsent)) * 100)
-    : 0;
-
-  const totalToday = stats.todayPresent + stats.todayAbsent;
+        .order('date')
+        .abortSignal(signal);
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+  const upcomingHolidays = holidays.data ?? [];
+  useReportingRefresh(user?.id, 'dashboard');
+  const attendanceRate = stats ? dashboardRate(stats.todayPresent, stats.todayAbsent) : 0;
+  const totalToday = stats ? stats.todayPresent + stats.todayAbsent : 0;
 
   const holidayRef = useRef<HTMLDivElement>(null);
   const [holidayScroll, setHolidayScroll] = useState({ canLeft: false, canRight: false });
@@ -111,11 +93,14 @@ const Dashboard = () => {
 
       {/* Top Stats — schools/classes/students hidden for non-admin */}
       <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAdmin ? 'lg:grid-cols-4' : 'lg:grid-cols-1 max-w-sm'} gap-4 mb-8`}>
-        {isAdmin && <StatCard title="Schools" value={stats.schools} icon={School} variant="primary" />}
-        {isAdmin && <StatCard title="Classes" value={stats.classes} icon={BookOpen} variant="accent" />}
-        {isAdmin && <StatCard title="Students" value={stats.students} icon={Users} variant="success" />}
-        <StatCard title="Attendance Rate" value={`${attendanceRate}%`} icon={TrendingUp} variant="warning" />
+        {isAdmin && <StatCard title="Schools" value={stats?.schools ?? '—'} icon={School} variant="primary" />}
+        {isAdmin && <StatCard title="Classes" value={stats?.classes ?? '—'} icon={BookOpen} variant="accent" />}
+        {isAdmin && <StatCard title="Students" value={stats?.students ?? '—'} icon={Users} variant="success" />}
+        <StatCard title="Attendance Rate" value={stats ? `${attendanceRate}%` : '—'} icon={TrendingUp} variant="warning" />
       </div>
+      {summary.isError && <div role="alert" className="mb-4 text-sm text-destructive">Attendance totals could not refresh. <Button variant="outline" size="sm" onClick={() => void summary.refetch()}>Retry totals</Button></div>}
+      {summary.dataUpdatedAt > 0 && <p className="mb-4 text-xs text-muted-foreground">Updated {new Date(summary.dataUpdatedAt).toLocaleTimeString()}{summary.isFetching ? ' · Refreshing…' : ''}</p>}
+      {holidays.isError && <div role="alert" className="mb-4 text-sm text-destructive">Holidays could not refresh. <Button variant="outline" size="sm" onClick={() => void holidays.refetch()}>Retry holidays</Button></div>}
 
       {/* Upcoming Holidays */}
       <Card className="animate-fade-in mb-8 shadow-sm">

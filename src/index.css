@@ -29,6 +29,8 @@
 
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
+    --session-over-limit: 0 85% 95%;
+    --session-over-limit-hover: 0 85% 92%;
 
     --success: 152 60% 40%;
     --success-foreground: 0 0% 100%;
@@ -72,6 +74,8 @@
     --accent-foreground: 0 0% 100%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 210 40% 98%;
+    --session-over-limit: 0 35% 19%;
+    --session-over-limit-hover: 0 35% 24%;
     --border: 220 18% 18%;
     --input: 220 18% 18%;
     --ring: 172 66% 50%;
@@ -92,6 +96,13 @@
 }
 
 @layer components {
+  .session-over-limit.session-over-limit {
+    background-color: hsl(var(--session-over-limit));
+  }
+  .session-over-limit.session-over-limit:hover,
+  .session-over-limit.session-over-limit[data-state="selected"] {
+    background-color: hsl(var(--session-over-limit-hover));
+  }
   .stat-card {
     @apply bg-card rounded-xl border p-5 shadow-sm transition-all duration-300 hover:shadow-md hover:-translate-y-0.5;
   }

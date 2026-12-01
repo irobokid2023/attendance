@@ -677,6 +677,9 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      analytics_class_progress: { Args: never; Returns: Json }
+      analytics_summary: { Args: { _section: string }; Returns: Json }
+      dashboard_summary: { Args: { _day: string }; Returns: Json }
       delete_old_activity_logs: { Args: never; Returns: undefined }
       delete_old_topics: { Args: never; Returns: undefined }
       get_table_sizes: {
@@ -696,6 +699,14 @@ export type Database = {
           _user_id: string
         }
         Returns: boolean
+      }
+      usage_daily_counts: {
+        Args: { _since: string }
+        Returns: {
+          cnt: number
+          day: string
+          source: string
+        }[]
       }
     }
     Enums: {

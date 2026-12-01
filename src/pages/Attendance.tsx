@@ -27,6 +27,7 @@ import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Trash2 } from 'lucide-react';
 import { clearPageDraft, readPageDraft, writePageDraft } from '@/lib/pageDrafts';
+import { sessionsLeft } from '@/lib/classProgress';
 
 type Status = 'present' | 'absent' | 'kit' | 'quiz' | 'left';
 
@@ -82,6 +83,8 @@ const Attendance = () => {
   const [draftEnabled, setDraftEnabled] = useState(false);
   const [filtersRestored, setFiltersRestored] = useState(false);
   const restoringFilters = useRef(false);
+  const countedSessions = useRef<{ classId: string; keys: Set<string> }>({ classId: '', keys: new Set() });
+  const [progressCount, setProgressCount] = useState<{ classId: string; total: number }>({ classId: '', total: 0 });
 
   // Records state - sessionKeys are "date|topic" composites
   const [attendanceMap, setAttendanceMap] = useState<Record<string, Record<string, Status>>>({});
@@ -90,6 +93,8 @@ const Attendance = () => {
 
   const dateStr = format(selectedDate, 'yyyy-MM-dd');
   const attendanceDraftKey = filterClass ? `attendance:${filterClass}:${dateStr}` : '';
+  const selectedClass = allClasses.find(c => c.id === filterClass);
+  const remainingSessions = sessionsLeft(selectedClass?.num_sessions, progressCount.total);
 
   // Load app setting for holiday alerts
   useEffect(() => {
@@ -124,7 +129,7 @@ const Attendance = () => {
   useEffect(() => {
     Promise.all([
       supabase.from('schools').select('id, name').order('name'),
-      supabase.from('classes').select('id, name, school_id, grade, div, day').order('name'),
+      supabase.from('classes').select('id, name, school_id, grade, div, day, num_sessions').order('name'),
     ]).then(([schoolsRes, classesRes]) => {
       setSchools(schoolsRes.data ?? []);
       setAllClasses(classesRes.data ?? []);
@@ -134,10 +139,6 @@ const Attendance = () => {
         setFilterSchool(savedView.schoolId);
         setFilterClass(savedView.classId);
         setFilterDay(savedView.day || '');
-        if (savedView.date) {
-          const [year, month, day] = savedView.date.split('-').map(Number);
-          if (year && month && day) setSelectedDate(new Date(year, month - 1, day));
-        }
       }
       setFiltersRestored(true);
     });
@@ -193,6 +194,8 @@ const Attendance = () => {
 
       // Session stats - count unique date|topic combinations
       const distinctSessions = new Set(allRecords.map(r => `${r.date}|${(r as any).topic || ''}`));
+      countedSessions.current = { classId: filterClass, keys: distinctSessions };
+      setProgressCount({ classId: filterClass, total: distinctSessions.size });
       const perStudent: Record<string, number> = {};
       allRecords.forEach(r => {
         if (isAttended(r.status)) perStudent[r.student_id] = (perStudent[r.student_id] || 0) + 1;
@@ -393,6 +396,11 @@ const Attendance = () => {
       const topicSet = new Set<string>();
       (data ?? []).forEach(r => { if (r.topic) topicSet.add(r.topic); });
       setExistingSessions([...topicSet]);
+      if (countedSessions.current.classId === filterClass) {
+        if (selectedSession) countedSessions.current.keys.delete(`${dateStr}|${selectedSession}`);
+        countedSessions.current.keys.add(`${dateStr}|${trimmedTopic}`);
+        setProgressCount({ classId: filterClass, total: countedSessions.current.keys.size });
+      }
     }
     setSaving(false);
   };
@@ -443,6 +451,10 @@ const Attendance = () => {
     (data ?? []).forEach(r => { if (r.topic) topicSet.add(r.topic); });
     const remaining = [...topicSet];
     setExistingSessions(remaining);
+    if (countedSessions.current.classId === filterClass) {
+      countedSessions.current.keys.delete(`${dateStr}|${selectedSession}`);
+      setProgressCount({ classId: filterClass, total: countedSessions.current.keys.size });
+    }
     setSelectedSession(null);
     setIsNewSession(false);
     setAttendance({});
@@ -554,6 +566,11 @@ const Attendance = () => {
 
         {filterClass ? (
           <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <div className="flex flex-wrap items-center gap-3 mb-4 text-sm" aria-label="Class session progress">
+              <span className="text-muted-foreground">Planned Sessions: <span className="font-semibold text-foreground">{selectedClass?.num_sessions || '—'}</span></span>
+              <span className="text-muted-foreground">Sessions Conducted: <span className="font-semibold text-foreground">{progressCount.classId === filterClass ? progressCount.total : '—'}</span></span>
+              <Badge variant="secondary">Sessions Left: {progressCount.classId === filterClass ? remainingSessions ?? '—' : '—'}</Badge>
+            </div>
             <TabsList>
               <TabsTrigger value="mark">Mark Attendance</TabsTrigger>
               <TabsTrigger value="records">View Records</TabsTrigger>

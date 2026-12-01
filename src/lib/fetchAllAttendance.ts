@@ -48,6 +48,32 @@ export async function fetchAllPaginated<T = any>(
 // Backwards-compatible specialized helper used by Classes/Schools session-counting.
 export async function fetchAllAttendanceSessions(): Promise<Array<{ class_id: string; date: string; topic: string | null }>> {
   return fetchAllPaginated(() =>
-    supabase.from('attendance').select('class_id, date, topic'),
+    // Stable pagination keeps recent sessions from being skipped between pages.
+    supabase.from('attendance').select('class_id, date, topic')
+      .order('date', { ascending: false }).order('id', { ascending: true }),
   );
+}
+
+// Share overlapping Classes/Schools loads without adding another history scan.
+export interface AttendanceSessionStats { counts: Record<string, number>; lastDates: Record<string, string> }
+let sessionStatsRequest: Promise<AttendanceSessionStats> | undefined;
+
+export function fetchAttendanceSessionStats(): Promise<AttendanceSessionStats> {
+  if (sessionStatsRequest) return sessionStatsRequest;
+  sessionStatsRequest = fetchAllAttendanceSessions().then((rows) => {
+    const sessions = new Map<string, Set<string>>();
+    const lastDates: Record<string, string> = {};
+    rows.forEach((row) => {
+      let keys = sessions.get(row.class_id);
+      if (!keys) { keys = new Set(); sessions.set(row.class_id, keys); }
+      keys.add(`${row.date}|${row.topic || ''}`);
+      if (!lastDates[row.class_id] || row.date > lastDates[row.class_id]) lastDates[row.class_id] = row.date;
+    });
+    return { counts: Object.fromEntries([...sessions].map(([id, keys]) => [id, keys.size])), lastDates };
+  }).finally(() => { sessionStatsRequest = undefined; });
+  return sessionStatsRequest;
+}
+
+export function fetchAttendanceSessionCounts(): Promise<Record<string, number>> {
+  return fetchAttendanceSessionStats().then((s) => s.counts);
 }

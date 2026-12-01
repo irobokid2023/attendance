@@ -47,6 +47,7 @@ export const navSections: NavSection[] = [
     label: 'Daily Work',
     items: [
       { to: '/attendance', icon: ClipboardCheck, label: 'Attendance' },
+      { to: '/session-planner', icon: CalendarClock, label: 'Session Planner' },
       { to: '/media', icon: Upload, label: 'Upload Media' },
       { to: '/topics', icon: MessageSquareText, label: 'Topic of the Day' },
       { to: '/grading', icon: Award, label: 'Grading' },

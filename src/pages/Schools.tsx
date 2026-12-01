@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { fetchAllAttendanceSessions, fetchAllPaginated } from '@/lib/fetchAllAttendance';
+import { fetchAttendanceSessionCounts, fetchAllPaginated } from '@/lib/fetchAllAttendance';
+import { exceedsSessionLimit, schoolsExceedingSessionLimits } from '@/lib/sessionLimits';
 import { capitalizeFields } from '@/lib/utils';
 import { logActivity } from '@/lib/activityLogger';
 import { useAuth } from '@/hooks/useAuth';
@@ -63,6 +64,7 @@ const Schools = () => {
   const [deleting, setDeleting] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [classSessionsConducted, setClassSessionsConducted] = useState<Record<string, number>>({});
+  const [overLimitSchoolIds, setOverLimitSchoolIds] = useState<Set<string>>(new Set());
 
   const [schoolStats, setSchoolStats] = useState<Record<string, { classes: number; students: number; sessionsConducted: number; totalSessions: number }>>({});
 
@@ -79,6 +81,7 @@ const Schools = () => {
     });
 
     // 2) Hydrate counts in the background (never blocks first paint).
+    const countsRequest = fetchAttendanceSessionCounts();
     const [classesData, studentsData] = await Promise.all([
       fetchAllPaginated<{ id: string; school_id: string; num_sessions: number | null }>(() => supabase.from('classes').select('id, school_id, num_sessions')),
       fetchAllPaginated<{ id: string; class_id: string }>(() => supabase.from('students').select('id, class_id')),
@@ -101,6 +104,8 @@ const Schools = () => {
       Object.entries(stats).forEach(([id, v]) => { merged[id] = { ...v, sessionsConducted: prev[id]?.sessionsConducted ?? 0 }; });
       return merged;
     });
+    const counts = await countsRequest;
+    setOverLimitSchoolIds(schoolsExceedingSessionLimits(classesData, counts));
   };
 
   useEffect(() => { fetchSchools(); }, []);
@@ -134,6 +139,12 @@ const Schools = () => {
     const conductedCounts: Record<string, number> = {};
     Object.entries(conducted).forEach(([id, sessions]) => { conductedCounts[id] = sessions.size; });
     setClassSessionsConducted(conductedCounts);
+    setOverLimitSchoolIds((prev) => {
+      const next = new Set(prev);
+      if (schoolsExceedingSessionLimits(classesData, conductedCounts).has(schoolId)) next.add(schoolId);
+      else next.delete(schoolId);
+      return next;
+    });
     setSchoolStats((prev) => ({
       ...prev,
       [schoolId]: {
@@ -401,7 +412,7 @@ const Schools = () => {
           </div>
         </div>
 
-        <Card className="mb-6">
+        <Card className={cn('mb-6', overLimitSchoolIds.has(selectedSchool.id) && 'session-over-limit')}>
           <CardHeader className="pb-3"><CardTitle className="text-base">School Details</CardTitle></CardHeader>
           <CardContent>
              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
@@ -426,7 +437,7 @@ const Schools = () => {
           <Card><CardContent className="p-0">
              <Table><TableHeader><TableRow><TableHead className="w-16">#</TableHead><TableHead>Class Name</TableHead><TableHead>Day</TableHead><TableHead>Timing</TableHead><TableHead>Instructor(s)</TableHead><TableHead>Venue</TableHead><TableHead>Students</TableHead><TableHead>Sessions Conducted</TableHead></TableRow></TableHeader>
                <TableBody>{classes.map((cls, i) => (
-                 <TableRow key={cls.id}>
+                 <TableRow key={cls.id} className={cn(exceedsSessionLimit(classSessionsConducted[cls.id], cls.num_sessions) && 'session-over-limit')}>
                    <TableCell className="text-muted-foreground">{i + 1}</TableCell>
                    <TableCell className="font-medium">
                      <button
@@ -514,7 +525,7 @@ const Schools = () => {
           {viewMode === 'grid' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filtered.map((school) => (
-                <Card key={school.id} className={cn("animate-fade-in hover:shadow-md transition-shadow cursor-pointer relative border-l-4", getSchoolColor(school.name).border)} onClick={() => handleSelectSchool(school.id)}>
+                <Card key={school.id} className={cn("animate-fade-in hover:shadow-md transition-shadow cursor-pointer relative border-l-4", getSchoolColor(school.name).border, overLimitSchoolIds.has(school.id) && 'session-over-limit')} onClick={() => handleSelectSchool(school.id)}>
                   <div className="absolute top-3 right-3 z-10 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(school)}><Pencil className="w-3.5 h-3.5" /></Button>
                     <Checkbox checked={selected.has(school.id)} onCheckedChange={() => toggleSelect(school.id)} />
@@ -545,7 +556,7 @@ const Schools = () => {
                 </TableHeader>
                 <TableBody>
                   {filtered.map((school) => (
-                    <TableRow key={school.id} className="cursor-pointer" onClick={() => handleSelectSchool(school.id)}>
+                    <TableRow key={school.id} className={cn('cursor-pointer', overLimitSchoolIds.has(school.id) && 'session-over-limit')} onClick={() => handleSelectSchool(school.id)}>
                       <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(school.id)} onCheckedChange={() => toggleSelect(school.id)} /></TableCell>
                       <TableCell className="font-medium">{school.name}</TableCell>
                        <TableCell className="text-muted-foreground">{schoolStats[school.id]?.classes ?? 0}</TableCell>

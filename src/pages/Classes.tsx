@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { fetchAllAttendanceSessions, fetchAllPaginated } from '@/lib/fetchAllAttendance';
+import { fetchAttendanceSessionCounts, fetchAttendanceSessionStats, fetchAllPaginated } from '@/lib/fetchAllAttendance';
+import { computeLastSessionDate, type HolidayRange } from '@/lib/lastSessionDate';
+import { exceedsSessionLimit } from '@/lib/sessionLimits';
 import { capitalizeFields } from '@/lib/utils';
 import { logActivity } from '@/lib/activityLogger';
 import DashboardLayout from '@/components/DashboardLayout';
@@ -131,6 +133,8 @@ const Classes = () => {
   const [customDiv, setCustomDiv] = useState(false);
   const [customGrade, setCustomGrade] = useState(false);
   const [studentCounts, setStudentCounts] = useState<Record<string, number>>({});
+  const [lastAttendance, setLastAttendance] = useState<Record<string, string>>({});
+  const [holidaysBySchool, setHolidaysBySchool] = useState<Record<string, HolidayRange[]>>({});
 
   const fetchData = async () => {
     // 1) Paint the class + school lists first.
@@ -142,20 +146,33 @@ const Classes = () => {
     setSchools(schoolsData);
 
     // 2) Hydrate heavy counts afterwards.
-    const [attendanceRows, allStudents] = await Promise.all([
-      fetchAllAttendanceSessions(),
+    const [stats, allStudents, allHolidays] = await Promise.all([
+      fetchAttendanceSessionStats(),
       fetchAllPaginated<{ id: string; class_id: string }>(() => supabase.from('students').select('id, class_id')),
+      fetchAllPaginated<{ school_id: string; date: string; end_date: string | null }>(() => supabase.from('holidays').select('school_id, date, end_date')),
     ]);
-    const counts: Record<string, Set<string>> = {};
-    attendanceRows.forEach((r: any) => { if (!counts[r.class_id]) counts[r.class_id] = new Set(); counts[r.class_id].add(`${r.date}|${r.topic || ''}`); });
-    const result: Record<string, number> = {};
-    Object.entries(counts).forEach(([id, sessions]) => { result[id] = sessions.size; });
-    setSessionCounts(result);
+    const counts = stats.counts;
+    setSessionCounts(counts);
+    setLastAttendance(stats.lastDates);
+    const hMap: Record<string, HolidayRange[]> = {};
+    allHolidays.forEach((h) => { (hMap[h.school_id] ||= []).push({ date: h.date, end_date: h.end_date }); });
+    setHolidaysBySchool(hMap);
     const sCounts: Record<string, number> = {};
     allStudents.forEach((s) => { sCounts[s.class_id] = (sCounts[s.class_id] || 0) + 1; });
     setStudentCounts(sCounts);
   };
 
+
+  const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+  const getLastDate = (cls: any) => computeLastSessionDate({
+    planned: cls.num_sessions, conducted: sessionCounts[cls.id] || 0, lastAttendance: lastAttendance[cls.id],
+    day: cls.day, holidays: holidaysBySchool[cls.school_id] ?? [], today: todayIso,
+  });
+  const formatLastDate = (iso: string | null) => {
+    if (!iso) return '—';
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
 
   useEffect(() => { fetchData(); }, []);
 
@@ -281,14 +298,11 @@ const Classes = () => {
     let sCounts = studentCounts;
     let secCounts = sessionCounts;
     if (Object.keys(sCounts).length === 0 || Object.keys(secCounts).length === 0) {
-      const [attendanceRows, allStudents] = await Promise.all([
-        fetchAllAttendanceSessions(),
+      const [counts, allStudents] = await Promise.all([
+        fetchAttendanceSessionCounts(),
         fetchAllPaginated<{ id: string; class_id: string }>(() => supabase.from('students').select('id, class_id')),
       ]);
-      const sets: Record<string, Set<string>> = {};
-      attendanceRows.forEach((r: any) => { if (!sets[r.class_id]) sets[r.class_id] = new Set(); sets[r.class_id].add(`${r.date}|${r.topic || ''}`); });
-      secCounts = {};
-      Object.entries(sets).forEach(([id, s]) => { secCounts[id] = s.size; });
+      secCounts = counts;
       sCounts = {};
       allStudents.forEach((s) => { sCounts[s.class_id] = (sCounts[s.class_id] || 0) + 1; });
       setSessionCounts(secCounts);
@@ -413,7 +427,7 @@ const Classes = () => {
           </div>
         </div>
 
-        <Card className="mb-6">
+        <Card className={cn('mb-6', exceedsSessionLimit(sessionCounts[selectedClass.id], selectedClass.num_sessions) && 'session-over-limit')}>
           <CardHeader className="pb-3"><CardTitle className="text-base">Class Details</CardTitle></CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
@@ -501,7 +515,7 @@ const Classes = () => {
                   <div className="flex items-center gap-2 mb-4"><School className="w-4.5 h-4.5 text-primary" /><h2 className="text-lg font-heading font-semibold text-foreground">{schoolName}</h2><span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">{groupClasses.length}</span></div>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {groupClasses.map((cls: any) => (
-                      <Card key={cls.id} className={cn("animate-fade-in hover:shadow-md transition-shadow cursor-pointer relative border")} onClick={() => handleSelectClass(cls.id)}>
+                      <Card key={cls.id} className={cn("animate-fade-in hover:shadow-md transition-shadow cursor-pointer relative border", exceedsSessionLimit(sessionCounts[cls.id], cls.num_sessions) && 'session-over-limit')} onClick={() => handleSelectClass(cls.id)}>
                         <div className="absolute top-3 right-3 z-10 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                           <Button variant="ghost" size="icon" className="h-7 w-7" title="Duplicate" onClick={() => handleDuplicate(cls)}><Copy className="w-3.5 h-3.5" /></Button>
                           <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(cls)}><Pencil className="w-3.5 h-3.5" /></Button>
@@ -534,12 +548,13 @@ const Classes = () => {
                      <TableHead>Timing</TableHead>
                      <TableHead>Students</TableHead>
                      <TableHead>Sessions</TableHead>
+                     <TableHead>Tentative last date</TableHead>
                      <TableHead className="w-20">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filtered.map((cls) => (
-                    <TableRow key={cls.id} className="cursor-pointer" onClick={() => handleSelectClass(cls.id)}>
+                    <TableRow key={cls.id} className={cn('cursor-pointer', exceedsSessionLimit(sessionCounts[cls.id], cls.num_sessions) && 'session-over-limit')} onClick={() => handleSelectClass(cls.id)}>
                       <TableCell onClick={(e) => e.stopPropagation()}><Checkbox checked={selected.has(cls.id)} onCheckedChange={() => toggleSelect(cls.id)} /></TableCell>
                       <TableCell className="font-medium"><div className="flex items-center gap-2"><BookOpen className="w-4 h-4 text-accent" />{getClassName(cls)}</div></TableCell>
                       <TableCell className="text-muted-foreground">{cls.schools?.name ?? '—'}</TableCell>
@@ -549,6 +564,7 @@ const Classes = () => {
                        <TableCell className="text-muted-foreground">{cls.timing || '—'}</TableCell>
                        <TableCell className="text-muted-foreground">{studentCounts[cls.id] || 0}</TableCell>
                        <TableCell className="text-muted-foreground">{sessionCounts[cls.id] || 0}{cls.num_sessions ? ` / ${cls.num_sessions}` : ''}</TableCell>
+                       <TableCell className="text-muted-foreground whitespace-nowrap">{formatLastDate(getLastDate(cls))}</TableCell>
                       <TableCell onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1">
                           <Button variant="ghost" size="icon" className="h-7 w-7" title="Duplicate" onClick={() => handleDuplicate(cls)}><Copy className="w-3.5 h-3.5" /></Button>

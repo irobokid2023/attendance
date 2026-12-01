@@ -25,6 +25,7 @@ import Grading from "./pages/Grading";
 import Profile from "./pages/Profile";
 import ActivityLog from "./pages/ActivityLog";
 import AttendanceQA from "./pages/AttendanceQA";
+import SessionPlanner from "./pages/SessionPlanner";
 import AdminManagement from "./pages/AdminManagement";
 import AdminSettings from "./pages/AdminSettings";
 import AdminSchedule from "./pages/AdminSchedule";
@@ -67,6 +68,7 @@ const App = () => (
             <Route path="/schedule" element={<ProtectedRoute adminOnly><AdminSchedule /></ProtectedRoute>} />
             <Route path="/instructor-attendance" element={<ProtectedRoute adminOnly><InstructorAttendance /></ProtectedRoute>} />
             <Route path="/analytics" element={<ProtectedRoute adminOnly><Analytics /></ProtectedRoute>} />
+            <Route path="/session-planner" element={<ProtectedRoute><SessionPlanner /></ProtectedRoute>} />
             <Route path="/attendance-qa" element={<ProtectedRoute adminOnly><AttendanceQA /></ProtectedRoute>} />
             <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
             <Route path="*" element={<NotFound />} />
